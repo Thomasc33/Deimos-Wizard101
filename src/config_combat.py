@@ -75,3 +75,78 @@ def delegate_combat_configs(input_data: str, fallback_clients: int = 1, line_sep
         client_configs[client_to_match] = line_seperator.join(local_configs)
 
     return client_configs
+
+
+_SECTION = re.compile(r"^\s*###\s*(.+?)\s*$")
+
+
+def _client_labels(client) -> List[str]:
+    labels = []
+    for attr in ("title", "account_name", "wizard_name"):
+        v = getattr(client, attr, None)
+        if v:
+            labels.append(str(v).strip().lower())
+    return labels
+
+
+def resolve_client_combat_configs(input_data: str, clients: list, default: str) -> List[tuple]:
+    """
+    Per-client playstyles from one file. Sections start with a header line:
+
+        ###p1             - client index (as before; changes every launch)
+        ###MyAccount      - vault account nickname
+        ###MyWizardName   - wizard name (when Deimos knows it)
+        ###default        - clients no other section names
+
+    Lines before the first header also act as the default. Matching is
+    case-insensitive; a name header matches if it equals, or is contained in,
+    one of the client's labels (title, account, wizard name).
+    """
+    sections: List[tuple] = []
+    current = None
+    lines: List[str] = []
+    for line in input_data.split("\n"):
+        m = _SECTION.match(line)
+        if m:
+            sections.append((current, "\n".join(lines)))
+            current = m.group(1).strip().lower()
+            lines = []
+            continue
+        lines.append(line)
+    sections.append((current, "\n".join(lines)))
+
+    fallback = None
+    named: List[tuple] = []
+    for label, body in sections:
+        if not body.strip():
+            continue
+        if label is None or label == "default":
+            fallback = body
+        else:
+            named.append((label, body))
+
+    out: List[tuple] = []
+    for i, client in enumerate(clients):
+        labels = _client_labels(client)
+        chosen = None
+        # exact label first (so "acct1" doesn't grab "acct12"), then
+        # p-index, then substring
+        for label, body in named:
+            if label in labels:
+                chosen = body
+                break
+        if chosen is None:
+            for label, body in named:
+                pm = re.fullmatch(r"p\s*(\d+)", label)
+                if pm and int(pm.group(1)) - 1 == i:
+                    chosen = body
+                    break
+        if chosen is None:
+            for label, body in named:
+                if re.fullmatch(r"p\s*(\d+)", label):
+                    continue
+                if any(label in l for l in labels):
+                    chosen = body
+                    break
+        out.append((client, chosen if chosen is not None else (fallback if fallback is not None else default)))
+    return out

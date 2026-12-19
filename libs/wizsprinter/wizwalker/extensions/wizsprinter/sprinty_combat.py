@@ -431,6 +431,10 @@ async def card_is_multi_target(card: CombatCard) -> bool:
     return False
 
 
+# label (lowercase) -> client_object.global_id_full, filled by the host tool
+KNOWN_PLAYER_GIDS: dict = {}
+
+
 class SprintyCombat(CombatHandler):
     def __init__(self, client: wizwalker.client.Client, config_provider: BaseCombatBackend, handle_mouseless: bool = False):
         super().__init__(client)
@@ -473,11 +477,30 @@ class SprintyCombat(CombatHandler):
 
     async def get_member_vaguely_named(self, name: str) -> Optional[CombatMember]:
         # Issue #4
+        # In combat every wizard's name plate may read the same first name, so
+        # also resolve names Deimos registered for its own clients (account
+        # nickname, wizard name, title) to that client's global id.
+        wanted_gid = None
+        lname = name.lower()
+        wanted_gid = KNOWN_PLAYER_GIDS.get(lname)
+        if wanted_gid is None:
+            for label, gid in KNOWN_PLAYER_GIDS.items():
+                if lname in label:
+                    wanted_gid = gid
+                    break
+
         async def _inner():
             members = await self.get_members()
 
+            if wanted_gid is not None:
+                for member in members:
+                    try:
+                        if await member.owner_id() == wanted_gid:
+                            return member
+                    except Exception:
+                        pass
             for member in members:
-                if name.lower() in (await member.name()).lower():
+                if lname in (await member.name()).lower():
                     return member
             return None
         try:

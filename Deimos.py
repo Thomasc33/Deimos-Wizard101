@@ -658,6 +658,53 @@ async def tool_finish():
     tool_status = False
 
 
+_LAST_PLAYSTYLE = os.path.join(os.environ.get("APPDATA", "."), "Deimos", "last_playstyle.txt")
+
+
+def _save_last_playstyle(text: str):
+    try:
+        os.makedirs(os.path.dirname(_LAST_PLAYSTYLE), exist_ok=True)
+        with open(_LAST_PLAYSTYLE, "w", encoding="utf-8") as f:
+            f.write(text)
+    except Exception as e:
+        logger.warning(f"Couldn't save last playstyle: {e}")
+
+
+def _load_last_playstyle() -> str:
+    try:
+        with open(_LAST_PLAYSTYLE, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+    except Exception as e:
+        logger.warning(f"Couldn't read last playstyle: {e}")
+        return ""
+
+
+async def _register_player_labels(client):
+    """Let playstyles target our own wizards by account/wizard name (@ MyAccount)."""
+    from wizwalker.extensions.wizsprinter.sprinty_combat import KNOWN_PLAYER_GIDS
+    try:
+        gid = await client.client_object.global_id_full()
+    except Exception:
+        return
+    for attr in ("account_name", "wizard_name"):
+        v = getattr(client, attr, None)
+        if v:
+            KNOWN_PLAYER_GIDS[str(v).strip().lower()] = gid
+
+
+def _apply_playstyle_text(text: str, clients):
+    """Assign per-client playstyles (###account / ###wizard / ###pN sections)."""
+    from src.config_combat import resolve_client_combat_configs
+    # p-index sections need each client's position in the full client list
+    configs = resolve_client_combat_configs(text, list(clients), default_config)
+    for client, cfg in configs:
+        client.combat_config = cfg
+        first = (cfg.strip().splitlines() or [""])[0][:60]
+        logger.info(f"Playstyle for {client.title} ({getattr(client, 'account_name', None)}): {first}...")
+
+
 @logger.catch()
 async def main():
     global tool_status
@@ -1776,6 +1823,10 @@ async def main():
         client.automatic_team_based_combat = automatic_team_based_combat
         client.latest_drops = ""
         client.combat_config = default_config
+        # Reuse the last playstyle loaded in the GUI (saved to %APPDATA%/Deimos).
+        _last = _load_last_playstyle()
+        if _last:
+            _apply_playstyle_text(_last, [client])
         client.use_potions = use_potions
         client.buy_potions = buy_potions
         client.client_to_follow = client_to_follow
@@ -1829,6 +1880,11 @@ async def main():
             await _init_client_attrs(nc)
             nick = launched_account_map.get(handle)
             nc.account_name = nick  # exposed by the MCP server
+            await _register_player_labels(nc)
+            _last = _load_last_playstyle()
+            if _last:
+                # re-resolve now that the account name is known (###account sections)
+                _apply_playstyle_text(_last, [nc])
             logger.info(f"Auto-hooked vault-launched client '{nc.title}' ({nick}).")
             _restart_always_on_tasks()
             _restart_active_toggle_tasks()
@@ -3466,13 +3522,8 @@ async def main():
                                     "This GUI option requires hooks to be active, skipping."
                                 )
                                 continue
-                            combat_configs = delegate_combat_configs(
-                                str(com.data), len(walker.clients)
-                            )
-                            for i, client in enumerate(walker.clients):
-                                client.combat_config = combat_configs.get(
-                                    i, default_config
-                                )
+                            _apply_playstyle_text(str(com.data), walker.clients)
+                            _save_last_playstyle(str(com.data))
                             await toggle_combat_hotkey(False)
                             await toggle_combat_hotkey(False)
                         case deimosgui.GUICommandType.SetScale:

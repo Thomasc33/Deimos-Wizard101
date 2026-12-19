@@ -144,6 +144,19 @@ class CombatMember:
         part = await self.get_participant()
         return await part.num_pips()
 
+    async def pips(self) -> int:
+        """
+        Pips for a school spell: normal pips + 2 per power pip
+        (usable in playstyle conditions as self.pips)
+        """
+        return await self.normal_pips() + 2 * await self.power_pips()
+
+    async def total_pips(self) -> int:
+        """
+        Pip count shown on the pip bar: normal + power
+        """
+        return await self.normal_pips() + await self.power_pips()
+
     async def power_pips(self) -> int:
         """
         The number of power pips this member has
