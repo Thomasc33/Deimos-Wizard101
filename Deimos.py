@@ -3595,9 +3595,18 @@ async def main():
                                 f"launch_instances (wizlaunch v{getattr(wizlaunch, '__version__', '?')}): "
                                 f"{len(nicknames)} client(s)..."
                             )
+                            # wizlaunch's default is 30s for ALL windows to appear; on a
+                            # busy PC 4 clients often take longer, which reports 0/N and
+                            # leaves the late windows un-logged-in. Override with
+                            # DEIMOS_LAUNCH_TIMEOUT (seconds).
+                            try:
+                                _launch_timeout = int(os.environ.get("DEIMOS_LAUNCH_TIMEOUT", "120"))
+                            except ValueError:
+                                _launch_timeout = 120
                             try:
                                 results = await asyncio.to_thread(
-                                    wizlaunch.launch_instances, nicknames, game_path
+                                    wizlaunch.launch_instances, nicknames, game_path,
+                                    None, _launch_timeout,
                                 )
                                 for nickname, handle in results.items():
                                     launched_account_map[handle] = nickname
