@@ -42,6 +42,7 @@ except Exception:  # pragma: no cover
     WindowResizeBorder = None
 
 RESIZE_MARGIN = 14  # px grab zone at the window edges
+_MAX_HOOK_ATTEMPTS = 3  # per window, per hook kind; see ClientResizingManager._hook_failures
 
 # ---- Win32 (cross-process safe: GWL_STYLE, SetWindowPos, Get*Rect) ----
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -459,6 +460,11 @@ class ClientResizingManager:
         self._enabled = False
         self._forcers: dict[int, object] = {}     # hwnd -> ResolutionForcer
         self._borders: dict[int, object] = {}      # hwnd -> WindowResizeBorder
+        # (kind, hwnd) -> failed install attempts. Each failed install can leak a
+        # slice of the client's fixed-size autobot region, so retrying every tick
+        # eventually exhausts it ("Somehow went over autobot size") and breaks every
+        # other hook, combat included. Give up after _MAX_HOOK_ATTEMPTS.
+        self._hook_failures: dict[tuple, int] = {}
         self._pending: dict[int, tuple] = {}       # hwnd -> (size, stable_count)
         # hwnd -> the client we last serviced, kept only so _teardown can write the
         # camera frustum back (that needs memory access, and teardown is keyed by hwnd).
@@ -566,6 +572,8 @@ class ClientResizingManager:
     async def _ensure_forcer(self, client, hwnd: int):
         if ResolutionForcer is None or hwnd in self._forcers:
             return
+        if self._hook_failures.get(("forcer", hwnd), 0) >= _MAX_HOOK_ATTEMPTS:
+            return
         async with self._install_lock(hwnd):
             if hwnd in self._forcers:          # re-check after acquiring the lock
                 return
@@ -575,7 +583,7 @@ class ClientResizingManager:
                 self._forcers[hwnd] = forcer
                 logger.debug(f"[client_resizing] resolution hook installed {hwnd:#x}")
             except Exception as e:
-                logger.opt(exception=e).warning(f"[client_resizing] resolution hook unavailable {hwnd:#x}")
+                self._note_hook_failure("forcer", "resolution hook", hwnd, e)
 
     async def apply_account_window(self, client, hwnd: int, x: int, y: int, w: int, h: int,
                                    res_w: int, res_h: int, locked: bool,
@@ -629,6 +637,8 @@ class ClientResizingManager:
         # loop can't both install the hook for the same client.
         if WindowResizeBorder is None or hwnd in self._borders:
             return
+        if self._hook_failures.get(("border", hwnd), 0) >= _MAX_HOOK_ATTEMPTS:
+            return
         async with self._install_lock(hwnd):
             if hwnd in self._borders:          # re-check after acquiring the lock
                 return
@@ -638,7 +648,18 @@ class ClientResizingManager:
                 self._borders[hwnd] = border
                 logger.debug(f"[client_resizing] resize-border hook installed {hwnd:#x}")
             except Exception as e:
-                logger.opt(exception=e).warning(f"[client_resizing] resize-border hook unavailable {hwnd:#x}")
+                self._note_hook_failure("border", "resize-border hook", hwnd, e)
+
+    def _note_hook_failure(self, kind: str, label: str, hwnd: int, e: Exception):
+        n = self._hook_failures.get((kind, hwnd), 0) + 1
+        self._hook_failures[(kind, hwnd)] = n
+        if n >= _MAX_HOOK_ATTEMPTS:
+            logger.opt(exception=e).error(
+                f"[client_resizing] {label} failed {n} times for {hwnd:#x}; giving up for this window "
+                f"(retrying would leak client memory and break other hooks)")
+        else:
+            logger.opt(exception=e).warning(
+                f"[client_resizing] {label} unavailable {hwnd:#x} (attempt {n}/{_MAX_HOOK_ATTEMPTS})")
 
     async def _update_border(self, hwnd: int):
         # Keep the hit-test hook's window rect current (cursor is hit-tested against it).
