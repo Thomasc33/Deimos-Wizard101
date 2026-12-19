@@ -759,6 +759,39 @@ async def strict_landing(client: Client, target_xyz: XYZ):
         return None
 
 
+_HOP_MAX = 20000.0   # longest single teleport we try when hopping
+_HOP_STEP = 15000.0  # nominal hop length along the straight line
+
+
+async def _hop_toward(client: Client, target_xyz: XYZ, world, zone_name: str,
+                      player_radius: float, solve_at) -> bool:
+    """Reach a far target in several teleports, each to the walkable point nearest a
+    waypoint on the straight line. True once the last hop lands near the target."""
+    for _ in range(8):
+        here = await client.body.position()
+        dist = calc_Distance(here, target_xyz)
+        if dist <= _HOP_MAX:
+            point, why = await asyncio.to_thread(solve_at, target_xyz)
+            if point is None:
+                return False
+            ok = await _teleport_once_verified(client, point, here, zone_name)
+            logger.debug(f"[collision_tp] {client.title}: final hop -> {point} ({why}) {'landed' if ok else 'refused'}")
+            return ok
+        f = _HOP_STEP / dist
+        way = XYZ(here.x + (target_xyz.x - here.x) * f,
+                  here.y + (target_xyz.y - here.y) * f,
+                  here.z + (target_xyz.z - here.z) * f)
+        point, why = await asyncio.to_thread(solve_at, way)
+        if point is None or calc_Distance(point, here) < 500:
+            logger.debug(f"[collision_tp] {client.title}: no walkable hop near {way} ({why})")
+            return False
+        if not await _teleport_once_verified(client, point, here, zone_name):
+            logger.debug(f"[collision_tp] {client.title}: hop to {point} refused")
+            return False
+        logger.debug(f"[collision_tp] {client.title}: hop -> {point} ({calc_Distance(point, target_xyz):.0f}u left)")
+    return False
+
+
 # (client, zone, x, y) -> monotonic time until which we don't retry a refused target
 _REFUSED_TARGETS: dict = {}
 _REFUSED_LOGGED: dict = {}
@@ -844,12 +877,28 @@ async def collision_tp(client: Client, xyz: XYZ = None, leader_client: Client = 
                 player_radius=player_radius, strict=strict,
             )
 
+        def _solve_at(point, strict=False):
+            extra_shapes = entity_collision.build_zone_static_shapes(zone_name, None)
+            return find_walkable_teleport_point(
+                world, zone_name, point, extra_shapes=extra_shapes,
+                player_radius=player_radius, strict=strict,
+            )
+
         safe_xyz, reason = await asyncio.to_thread(_solve, door)
         if safe_xyz is None and door:
             safe_xyz, reason = await asyncio.to_thread(_solve)
     except Exception as e:
         logger.debug(f"[collision_tp] {client.title}: collision solve errored ({e!r}); using navmap TP")
         safe_xyz = None
+
+    if safe_xyz is not None and calc_Distance(starting_xyz, target_xyz) > _HOP_MAX:
+        # Long jumps: the current client refuses single teleports of roughly 30k+
+        # units (every refusal seen was >32k, every success <24k), so go in hops
+        # that each land on a walkable point.
+        if await _hop_toward(client, target_xyz, world, zone_name, player_radius, _solve_at):
+            await _walk_remaining_to_target(client, target_xyz, world, zone_name, player_radius)
+            return
+        starting_xyz = await client.body.position()
 
     if safe_xyz is not None:
         moved = ((safe_xyz.x - target_xyz.x) ** 2 + (safe_xyz.y - target_xyz.y) ** 2) ** 0.5

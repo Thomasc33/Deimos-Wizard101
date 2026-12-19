@@ -517,6 +517,28 @@ async def xyz_sync(
         await asyncio.sleep(0.3)
 
 
+_tp_tasks: dict = {}
+
+
+def _toggle_tp_task(label: str, make_coro):
+    """Run a teleport in the background; pressing its hotkey again while it's
+    still going cancels it (and any other teleport in progress)."""
+    running = [t for t in _tp_tasks.values() if not t.done()]
+    if running:
+        for t in running:
+            t.cancel()
+        _tp_tasks.clear()
+        logger.info(f"{label} pressed during a teleport: cancelled.")
+        return
+    task = asyncio.create_task(make_coro())
+    _tp_tasks[label] = task
+
+    def _done(t):
+        if not t.cancelled() and t.exception():
+            logger.opt(exception=t.exception()).error(f"{label} failed")
+    task.add_done_callback(_done)
+
+
 async def navmap_teleport(
     foreground_client: wizwalker.Client,
     background_clients: list[Client],
@@ -746,14 +768,20 @@ async def main():
 
     async def navmap_teleport_hotkey():
         if not freecam_status:
-            await navmap_teleport(
-                foreground_client, background_clients, mass_teleport=False, debug=True
+            _toggle_tp_task(
+                "Quest TP",
+                lambda: navmap_teleport(
+                    foreground_client, background_clients, mass_teleport=False, debug=True
+                ),
             )
 
     async def mass_navmap_teleport_hotkey():
         if not freecam_status:
-            await navmap_teleport(
-                foreground_client, background_clients, mass_teleport=True, debug=True
+            _toggle_tp_task(
+                "Mass TP",
+                lambda: navmap_teleport(
+                    foreground_client, background_clients, mass_teleport=True, debug=True
+                ),
             )
 
     async def toggle_speed_hotkey():
