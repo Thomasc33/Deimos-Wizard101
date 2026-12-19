@@ -1,3 +1,4 @@
+import os
 import asyncio
 import ctypes
 import ctypes.wintypes
@@ -15,7 +16,11 @@ class MouseHandler:
     def __init__(self, client: "wizwalker.Client"):
         self.client = client
         self.click_lock = None
-        self.click_predelay = 0.02
+        # Hover before pressing so the game registers the cursor over the
+        # button (0.02 was too short for the current client: hover showed but
+        # clicks were dropped). Override with WIZWALKER_CLICK_HOVER / _HOLD.
+        self.click_predelay = float(os.environ.get("WIZWALKER_CLICK_HOVER", "0.3"))
+        self.click_hold = float(os.environ.get("WIZWALKER_CLICK_HOLD", "0.05"))
         # only for context managing
         self._ref_lock = None
         self._ref_count = 0
@@ -156,8 +161,7 @@ class MouseHandler:
             await asyncio.sleep(self.click_predelay)
             # mouse button down
             send_method(self.client.window_handle, button_down_message, 1, 0)
-            if sleep_duration > 0:
-                await asyncio.sleep(sleep_duration)
+            await asyncio.sleep(max(sleep_duration, self.click_hold))
             # mouse button up
             send_method(self.client.window_handle, button_down_message + 1, 0, 0)
             # move mouse outside of client area

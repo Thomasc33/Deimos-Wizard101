@@ -751,7 +751,16 @@ async def _apply_bool_two_live():
             _l.info(f"[bool_two live] {c.title}: failed {e!r}")
 
 
-if _os.environ.get("DEIMOS_MCP_BOOL_TWO_LIVE", "1") == "1" and not globals().get("_BOOL_TWO_DONE"):
+if _os.environ.get("DEIMOS_MCP_BOOL_TWO_LIVE", "0") == "1" and not globals().get("_BOOL_TWO_DONE"):
     import asyncio as _aio3
     if S._state.get("loop") is not None:
         _aio3.run_coroutine_threadsafe(_apply_bool_two_live(), S._state["loop"])
+
+
+# one-shot: slower clicks on the running clients
+for _c in S._clients():
+    try:
+        _c.mouse_handler.click_predelay = 0.3
+        _c.mouse_handler.click_hold = 0.05
+    except Exception:
+        pass
