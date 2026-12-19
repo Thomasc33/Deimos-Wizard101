@@ -1,4 +1,6 @@
 import asyncio
+
+from loguru import logger
 from typing import List, Optional, Union
 
 import wizwalker
@@ -36,79 +38,79 @@ class CombatCard:
             sleep_time: How long to sleep after enchants and between multicasts or None for no sleep
             debug_paint: If the card should be highlighted before clicking
         """
+        mouse = self.combat_handler.client.mouse_handler
+        cards_len_before = len(await self.combat_handler.get_cards())
+
         if isinstance(target, CombatCard):
-            cards_len_before = len(await self.combat_handler.get_cards())
-
-            await self.combat_handler.client.mouse_handler.click_window(
-                self._spell_window
-            )
-
-            if sleep_time is not None:
-                await asyncio.sleep(sleep_time)
-
-            await self.combat_handler.client.mouse_handler.set_mouse_position_to_window(
-                target._spell_window
-            )
-
-            if sleep_time is not None:
-                await asyncio.sleep(sleep_time)
-
-            if debug_paint:
-                await target._spell_window.debug_paint()
-
-            await self.combat_handler.client.mouse_handler.click_window(
-                target._spell_window
-            )
-
-            # wait until card number goes down
-            while len(await self.combat_handler.get_cards()) > cards_len_before:
-                await asyncio.sleep(0.1)
-
+            # enchant: card onto card, hand shrinks by one when it takes
+            for attempt in range(4):
+                if attempt % 2 == 0:  # (re)select the enchant
+                    await mouse.click_window(self._spell_window)
+                    if sleep_time is not None:
+                        await asyncio.sleep(sleep_time)
+                await mouse.set_mouse_position_to_window(target._spell_window)
+                if sleep_time is not None:
+                    await asyncio.sleep(sleep_time)
+                if debug_paint:
+                    await target._spell_window.debug_paint()
+                await mouse.click_window(target._spell_window)
+                if await self._hand_shrank(cards_len_before, 3.0):
+                    break
+                logger.debug(f"cast: enchant didn't take (attempt {attempt + 1}), retrying")
             # wiz can't keep up with how fast we can cast
             if sleep_time is not None:
                 await asyncio.sleep(sleep_time)
 
         elif target is None:
-            await self.combat_handler.client.mouse_handler.click_window(
-                self._spell_window
-            )
-            # we don't need to sleep because nothing will be casted after
+            for attempt in range(3):
+                await mouse.click_window(self._spell_window)
+                if await self._hand_shrank(cards_len_before, 2.5):
+                    break
+                logger.debug(f"cast: click on the card didn't take (attempt {attempt + 1}), retrying")
 
         elif isinstance(target, List):
-            await self.combat_handler.client.mouse_handler.click_window(
-                self._spell_window
-            )
+            await mouse.click_window(self._spell_window)
 
             # see above
             if sleep_time is not None:
                 await asyncio.sleep(sleep_time)
 
             for t in target:
-                await self.combat_handler.client.mouse_handler.click_window(
-                    await t.get_health_text_window()
-                )
+                await mouse.click_window(await t.get_health_text_window())
                 if sleep_time is not None:
                     await asyncio.sleep(sleep_time)
 
             confirm_window = (await self.combat_handler.client.root_window.get_windows_with_name("ConfirmTargetsWindow"))[0]
             if await confirm_window.is_visible():
                 try:
-                    await self.combat_handler.client.mouse_handler.click_window_with_name("ConfirmTargetsConfirm")
+                    await mouse.click_window_with_name("ConfirmTargetsConfirm")
                 except ValueError:
                     pass
 
         else:
-            await self.combat_handler.client.mouse_handler.click_window(
-                self._spell_window
-            )
+            for attempt in range(4):
+                if attempt % 2 == 0:  # (re)select the card; odd tries only re-click the target
+                    await mouse.click_window(self._spell_window)
+                    # see above
+                    if sleep_time is not None:
+                        await asyncio.sleep(sleep_time)
+                await mouse.click_window(await target.get_health_text_window())
+                if await self._hand_shrank(cards_len_before, 2.5):
+                    break
+                logger.debug(f"cast: targeted cast didn't take (attempt {attempt + 1}), retrying")
 
-            # see above
-            if sleep_time is not None:
-                await asyncio.sleep(sleep_time)
-
-            await self.combat_handler.client.mouse_handler.click_window(
-                await target.get_health_text_window()
-            )
+    async def _hand_shrank(self, before: int, timeout: float) -> bool:
+        """True once fewer cards show than before (the cast took / the hand closed)."""
+        loop = asyncio.get_event_loop()
+        end = loop.time() + timeout
+        while loop.time() < end:
+            try:
+                if len(await self.combat_handler.get_cards()) < before:
+                    return True
+            except Exception:
+                return True  # hand gone (round over / battle ended)
+            await asyncio.sleep(0.15)
+        return False
 
     async def discard(self, *, sleep_time: Optional[float] = 1.0):
         """

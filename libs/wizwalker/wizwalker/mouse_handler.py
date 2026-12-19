@@ -20,7 +20,8 @@ class MouseHandler:
         # button (0.02 was too short for the current client: hover showed but
         # clicks were dropped). Override with WIZWALKER_CLICK_HOVER / _HOLD.
         self.click_predelay = float(os.environ.get("WIZWALKER_CLICK_HOVER", "0.3"))
-        self.click_hold = float(os.environ.get("WIZWALKER_CLICK_HOLD", "0.05"))
+        self.click_hold = float(os.environ.get("WIZWALKER_CLICK_HOLD", "0.12"))
+        self.click_linger = float(os.environ.get("WIZWALKER_CLICK_LINGER", "0.2"))
         # only for context managing
         self._ref_lock = None
         self._ref_count = 0
@@ -168,6 +169,10 @@ class MouseHandler:
             await asyncio.sleep(max(sleep_duration, self.click_hold))
             # mouse button up
             send_method(self.client.window_handle, button_down_message + 1, 0, lparam)
+            # the UI acts on the release on its next frame and hit-tests with the
+            # (hooked) cursor position then; background windows run few frames, so
+            # moving away right away made the release land off the control
+            await asyncio.sleep(self.click_linger)
             # move mouse outside of client area
             await self.set_mouse_position(-100, -100)
 

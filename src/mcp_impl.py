@@ -878,3 +878,34 @@ if S._state.get("loop") is not None and _os.path.exists(_os.path.join(_os.path.d
     _os.remove(_os.path.join(_os.path.dirname(__file__), "..", ".cancel_combat_once"))
     import asyncio as _aio5
     _aio5.run_coroutine_threadsafe(_cancel_combat_loops(), S._state["loop"])
+
+
+async def _hand_probe():
+    """Log, per client, which SpellCheckBox windows read visible and their ancestors' visibility."""
+    from loguru import logger as _l
+    from wizwalker.memory.memory_objects.enums import WindowFlags
+    for c in S._clients():
+        try:
+            if not await c.in_battle():
+                continue
+            boxes = await c.root_window.get_windows_with_type("SpellCheckBox")
+            rows = []
+            for w in boxes:
+                name = await w.name()
+                vis = WindowFlags.visible in await w.flags()
+                chain = []
+                p = await w.parent()
+                for _ in range(4):
+                    if p is None:
+                        break
+                    chain.append(f"{await p.name()}:{'V' if WindowFlags.visible in await p.flags() else 'h'}")
+                    p = await p.parent()
+                rows.append(f"{name}:{'V' if vis else 'h'} <- {' <- '.join(chain)}")
+            _l.info(f"[hand-probe] {c.title}: phase={await c.duel.duel_phase()} " + " | ".join(rows))
+        except Exception as e:
+            _l.info(f"[hand-probe] {c.title}: {e!r}")
+
+
+if _os.environ.get("DEIMOS_MCP_HAND_PROBE", "0") == "1" and S._state.get("loop") is not None:
+    import asyncio as _aio6
+    _aio6.run_coroutine_threadsafe(_hand_probe(), S._state["loop"])

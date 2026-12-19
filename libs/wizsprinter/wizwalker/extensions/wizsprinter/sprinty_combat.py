@@ -1880,6 +1880,15 @@ class SprintyCombat(CombatHandler):
             _dbg_client.set(str(getattr(self.client, "title", "?")))
 
             real_round = await self.round_number()
+            # the planning phase starts before the hand is dealt onto the screen; deciding
+            # then reads an empty hand and passes the round, so give the cards a moment
+            for _ in range(40):
+                try:
+                    if await self.get_cards():
+                        break
+                except Exception:
+                    break
+                await asyncio.sleep(0.1)
             if _DEBUG:
                 _dbg_castable = await self.get_castable_cards()
                 _dbg_names = [await c.name() for c in _dbg_castable]
