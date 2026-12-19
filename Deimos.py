@@ -742,7 +742,7 @@ async def main():
         global gui_send_queue
 
         for client in walker.clients:
-            client.combat_status ^= True
+            client.combat_status = not getattr(client, "combat_status", False)
 
         if not freecam_status:
             if combat_task is not None and not combat_task.cancelled():
@@ -824,7 +824,7 @@ async def main():
 
         if not freecam_status:
             for p in walker.clients:
-                p.sigil_status ^= True
+                p.sigil_status = not getattr(p, "sigil_status", False)
                 if p.sigil_status:
                     p.questing_status = False
                     p.auto_pet_status = False
@@ -919,7 +919,7 @@ async def main():
         if not freecam_status:
             questing_status ^= True
             for p in walker.clients:
-                p.questing_status ^= True
+                p.questing_status = not getattr(p, "questing_status", False)
 
             if questing_task is not None and not questing_task.cancelled():
                 logger.debug("Questing hotkey pressed, disabling auto questing.")
@@ -968,7 +968,7 @@ async def main():
         if not freecam_status:
             auto_pet_status ^= True
             for p in walker.clients:
-                p.auto_pet_status ^= True
+                p.auto_pet_status = not getattr(p, "auto_pet_status", False)
 
             if auto_pet_task is not None and not auto_pet_task.cancelled():
                 logger.debug(f"Disabling auto pet.")
