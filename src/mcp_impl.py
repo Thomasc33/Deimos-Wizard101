@@ -320,3 +320,50 @@ def screenshot_bytes(hwnd: int, scale: float, fmt: str) -> bytes:
     else:
         img.save(buf, "JPEG", quality=80)
     return buf.getvalue()
+
+
+# ---------------------------------------------------------------- status
+# Deimos's toggles are mostly background tasks (combat_task, questing_task, ...)
+# plus per-client flags, not the module-level *_status globals (combat_status is
+# never updated). Read the real state from Deimos's __main__ module.
+
+_TOGGLE_TASKS = {
+    "questing": "questing_task",
+    "combat": "combat_task",
+    "sigil": "sigil_task",
+    "dialogue": "dialogue_task",
+    "speedhack": "speed_task",
+}
+
+
+def _task_running(t) -> bool:
+    try:
+        return t is not None and not t.done()
+    except Exception:
+        return False
+
+
+def status() -> dict:
+    import sys
+    g = vars(sys.modules["__main__"])
+    out = {name: _task_running(g.get(task)) for name, task in _TOGGLE_TASKS.items()}
+    out["freecam"] = bool(g.get("freecam_status"))
+    out["side_quests"] = bool(g.get("side_quest_status"))
+    out["hitter_client"] = g.get("hitter_client")
+    out["questing_leader_pid"] = g.get("questing_leader_pid")
+    out["version"] = g.get("tool_version")
+    per_client = {}
+    for c in S._clients():
+        per_client[getattr(c, "title", "?")] = {
+            "account": getattr(c, "account_name", None),
+            "combat_flag": getattr(c, "combat_status", None),
+            "questing_flag": getattr(c, "questing_status", None),
+            "combat_config_lines": len(str(getattr(c, "combat_config", "") or "").splitlines()),
+        }
+    out["per_client"] = per_client
+    return out
+
+
+# Swap the status callback the server calls (it was a closure in Deimos.py
+# reading the wrong globals). Runs on every reload_tools.
+S._state["get_status"] = status
