@@ -192,9 +192,206 @@ async def combat_state(c) -> dict:
         _sc._dbg_quiet.reset(_quiet)
 
 
+async def duel_probe(c) -> dict:
+    """Raw dump of the current duel struct around the fields wizwalker reads
+    (phase @196, round @192, planning timer @144), to spot offset drift."""
+    from wizwalker import Primitive
+    out: dict[str, Any] = {}
+    try:
+        base = await c.duel.read_base_address()
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+    out["base"] = hex(base) if base else 0
+    if not base:
+        return out
+    ints, floats = {}, {}
+    for off in range(120, 240, 4):
+        try:
+            ints[off] = await c.duel.read_typed(base + off, Primitive.int32)
+            f = await c.duel.read_typed(base + off, Primitive.float32)
+            if 0.01 < abs(f) < 1000:
+                floats[off] = round(f, 2)
+        except Exception:
+            pass
+    out["int32"] = ints
+    out["float32_small"] = floats
+    try:
+        out["wizwalker_phase"] = str(await c.duel.duel_phase())
+        out["wizwalker_round"] = await c.duel.round_num()
+        out["wizwalker_timer"] = await c.duel.planning_timer()
+    except Exception as e:
+        out["wizwalker_error"] = f"{type(e).__name__}: {e}"
+    return out
+
+
+async def window_offset_probe(c) -> dict:
+    """Find where CombatantControl/SpellCheckBox windows now keep their data
+    pointers (wizwalker reads participant @1888, graphical spell @1104)."""
+    from wizwalker import Primitive
+    from wizwalker.memory.memory_objects.combat_participant import DynamicCombatParticipant
+    out: dict[str, Any] = {}
+    rw = c.root_window
+    ctrls = await rw.get_windows_with_name("CombatantControl")
+    out["combatant_controls"] = len(ctrls)
+    parts = []
+    for w in ctrls[:8]:
+        row = {}
+        for off in range(1864, 1928, 8):
+            try:
+                addr = await w.read_value_from_offset(off, Primitive.int64)
+                if not addr or addr < 0x10000:
+                    continue
+                part = DynamicCombatParticipant(c.hook_handler, addr)
+                stats = await part.game_stats()
+                hp = await stats.current_hitpoints() if stats else None
+                mhp = await stats.max_hitpoints() if stats else None
+                row[off] = [hp, mhp]
+            except Exception as e:
+                row[off] = type(e).__name__
+        parts.append(row)
+    out["participant_by_offset"] = parts
+    boxes = await rw.get_windows_with_type("SpellCheckBox")
+    out["spellcheckboxes"] = len(boxes)
+    vis = 0
+    spells = []
+    for b in boxes:
+        try:
+            if await b.is_visible():
+                vis += 1
+        except Exception:
+            pass
+    out["spellcheckboxes_visible"] = vis
+    for b in boxes[:3]:
+        row = {}
+        for off in range(1088, 1136, 8):
+            try:
+                addr = await b.read_value_from_offset(off, Primitive.int64)
+                if not addr or addr < 0x10000:
+                    continue
+                from wizwalker.memory.memory_objects.spell import DynamicGraphicalSpell
+                gs = DynamicGraphicalSpell(c.hook_handler, addr)
+                tmpl = await gs.spell_template()
+                row[off] = await tmpl.name() if tmpl else None
+            except Exception as e:
+                row[off] = type(e).__name__
+        spells.append(row)
+    out["spell_by_offset"] = spells
+    return out
+
+
+KNOWN_HP = {8214, 8781, 7545, 9690, 10848, 12568, 11677, 14247}
+
+
+async def participant_hp_search(c) -> list:
+    """For each CombatantControl, follow candidate participant pointers, then
+    every pointer inside the participant, looking for an int32 equal to a known
+    team HP. Reports (window_off, participant_off, value_off, value)."""
+    from wizwalker import Primitive
+    rw = c.root_window
+    hits = []
+    for w in (await rw.get_windows_with_name("CombatantControl"))[:8]:
+        for woff in range(1872, 1920, 8):
+            try:
+                part = await w.read_value_from_offset(woff, Primitive.int64)
+            except Exception:
+                continue
+            if not part or part < 0x10000 or part > 0x7FFFFFFFFFFF:
+                continue
+            for poff in range(0, 0x300, 8):
+                try:
+                    ptr = await w.read_typed(part + poff, Primitive.int64)
+                except Exception:
+                    continue
+                if not ptr or ptr < 0x10000 or ptr > 0x7FFFFFFFFFFF:
+                    continue
+                try:
+                    blob = await w.read_bytes(ptr, 0x200)
+                except Exception:
+                    continue
+                for voff in range(0, 0x200, 4):
+                    v = int.from_bytes(blob[voff:voff+4], "little", signed=True)
+                    if v in KNOWN_HP:
+                        hits.append([woff, poff, voff, v])
+            if len(hits) > 60:
+                return hits
+    return hits
+
+
+async def participant_field_probe(c) -> dict:
+    """For our own participant (window@1896 -> participant), check which offset
+    holds known values: owner id, pip-count ptr, hand ptr, stats ptr."""
+    from wizwalker import Primitive
+    rw = c.root_window
+    gid = await c.client_object.global_id_full()
+    out: dict[str, Any] = {"global_id": gid}
+    for w in await rw.get_windows_with_name("CombatantControl"):
+        try:
+            part = await w.read_value_from_offset(1896, Primitive.int64)
+            if not part:
+                continue
+            ids = {}
+            for off in range(96, 160, 8):
+                ids[off] = await w.read_typed(part + off, Primitive.uint64)
+            if gid not in ids.values():
+                continue
+            out["owner_id_at"] = [o for o, v in ids.items() if v == gid]
+            out["u64_96_160"] = {o: v for o, v in ids.items()}
+            i32 = {}
+            for off in range(140, 260, 4):
+                i32[off] = await w.read_typed(part + off, Primitive.int32)
+            out["i32_140_260"] = i32
+            ptrs = {}
+            for off in range(150, 340, 8):
+                ptrs[off] = hex(await w.read_typed(part + off, Primitive.int64))
+            out["ptrs"] = ptrs
+            return out
+        except Exception as e:
+            out.setdefault("errors", []).append(f"{type(e).__name__}: {e}")
+    return out
+
+
+async def verify_patched_offsets(c) -> dict:
+    """Load the on-disk (patched) combat_participant module under a private name
+    and read our members with it, without touching Deimos's loaded classes."""
+    import importlib.util, pathlib
+    from wizwalker import Primitive
+    import wizwalker.memory.memory_objects as mo
+    path = pathlib.Path(mo.__file__).parent / "combat_participant.py"
+    spec = importlib.util.spec_from_file_location(
+        "wizwalker.memory.memory_objects._patched_cp", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rows = []
+    for w in await c.root_window.get_windows_with_name("CombatantControl"):
+        addr = await w.read_value_from_offset(1896, Primitive.int64)
+        if not addr:
+            continue
+        part = mod.DynamicCombatParticipant(c.hook_handler, addr)
+        r = {}
+        for f in ("is_player", "team_id", "primary_magic_school_id", "player_health",
+                  "max_player_health", "stunned", "rounds_dead", "boss_mob",
+                  "max_hand_size", "num_pips", "num_power_pips", "num_shadow_pips"):
+            r[f] = await safe(getattr(part, f), None)
+        st = await safe(part.game_stats, None)
+        if st:
+            r["stats_hp"] = [await safe(st.current_hitpoints, None), await safe(st.max_hitpoints, None)]
+            r["stats_mana"] = [await safe(st.current_mana, None), await safe(st.max_mana, None)]
+        hand = await safe(part.hand, None)
+        if hand:
+            r["hand_spells"] = len(await safe(hand.spell_list, []) or [])
+        r["hanging"] = len(await safe(part.hanging_effects, []) or [])
+        rows.append(r)
+    return {"members": rows}
+
+
 async def _combat_state_inner(c, SprintyCombat, HangingDisposition) -> dict:
+    # Diagnostics kept for the next client patch: window_offset_probe,
+    # participant_hp_search, participant_field_probe, verify_patched_offsets.
+    probe = await duel_probe(c)
+    probe.pop("int32", None)
+    probe.pop("float32_small", None)
     combat = SprintyCombat(c, None)
-    out: dict[str, Any] = {"title": c.title, "in_battle": True}
+    out: dict[str, Any] = {"title": c.title, "in_battle": True, "duel_probe": probe}
     out["round"] = await safe(combat.round_number, None)
     hand = []
     for card in await safe(combat.get_cards, []) or []:
