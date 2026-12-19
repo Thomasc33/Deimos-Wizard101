@@ -166,14 +166,27 @@ class Window(PropertyClass):
     async def maybe_text(self, *, check_type: bool = False) -> str:
         # TODO: see if all types with .text have Control prefix
         #  and if so check that they have it
-        offset = 736
+        offsets = [736]
 
         if await self.maybe_read_type_name() in ("ControlText", "ControlList"):
-            offset = 712
+            # A 2026 client patch moved ControlText's text from 712 to 720
+            # (verified live on txtGoalName / txtShop). Try the new offset first,
+            # keep the old one for older clients.
+            offsets = [720, 712]
 
-        base_address = await self.read_base_address() + offset
+        base = await self.read_base_address()
+        for offset in offsets:
+            try:
+                text = await self._read_text_at(base + offset)
+            except Exception:
+                continue
+            if text:
+                return text
+        return ""
+
+    async def _read_text_at(self, base_address: int) -> str:
         string_len = await self.read_typed(base_address + 16, Primitive.int32)
-        if string_len == 0:
+        if string_len <= 0 or string_len > 0x10000:
             return ""
 
         # wide chars take 2 bytes

@@ -142,6 +142,12 @@ def _build_server():
         max_results = max(1, min(100, max_results))
         return await _on_deimos(_impl().ui_text(c, pattern or None, max_results), timeout=45)
 
+    @server.tool(description="Entities loaded around one client, nearest first: internal object name, shown name, position, distance. name filters (substring, spaces ignored) on either name. mobs_only=true (default) lists only mobs.")
+    async def entities(client: str, name: str = "", mobs_only: bool = True, max_results: int = 30) -> dict:
+        c = _find_client(client)
+        max_results = max(1, min(200, max_results))
+        return await _on_deimos(_impl().entities(c, name, mobs_only, max_results), timeout=30)
+
     @server.tool(description="Recent Deimos log lines from memory (all levels, newest last). Optional regex filter and line count (max 2000).")
     async def recent_log(lines: int = 200, pattern: str = "") -> str:
         lines = max(1, min(2000, lines))

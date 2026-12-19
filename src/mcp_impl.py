@@ -33,10 +33,31 @@ def clean_markup(text: Optional[str]) -> Optional[str]:
     return re.sub(r"</?[^>]{1,20}>", "", text).strip()
 
 
+async def window_text(window) -> Optional[str]:
+    """Text of a UI window. wizwalker's maybe_text() uses fixed offsets that can
+    drift with game patches, so if it finds nothing, also try the offsets near it."""
+    try:
+        t = await window.maybe_text()
+        if t:
+            return t
+    except Exception:
+        pass
+    for off in (712, 736, 720, 728, 744, 752, 704, 696, 760, 768):
+        try:
+            t = await window.read_wide_string_from_offset(off)
+            if t and t.isprintable() and len(t) < 2000:
+                return t
+        except Exception:
+            continue
+    return None
+
+
 async def walk_ui(window, path: list, out: list, pattern, max_items: int, depth: int = 0,
-                  stats: Optional[dict] = None):
+                  stats: Optional[dict] = None, names_mode: bool = False):
     """Depth-first walk of the UI tree collecting visible windows with text.
-    The root window is walked even if it doesn't report itself visible."""
+    The root window is walked even if it doesn't report itself visible.
+    names_mode: match `pattern` against window names and report every match
+    (with its type and text, if any) instead of only windows that have text."""
     if len(out) >= max_items or depth > 40:
         return
     if stats is not None:
@@ -52,18 +73,37 @@ async def walk_ui(window, path: list, out: list, pattern, max_items: int, depth:
     except Exception:
         name = "?"
     here = path + [name]
-    try:
-        text = clean_markup(await window.maybe_text())
-    except Exception:
-        text = None
-    if text and (pattern is None or pattern.search(text) or pattern.search(name)):
+    text = clean_markup(await window_text(window))
+    if names_mode:
+        if pattern is None or pattern.search(name or ""):
+            try:
+                tname = await window.maybe_read_type_name()
+            except Exception:
+                tname = None
+            entry = {"path": here, "type": tname, "text": (text or "")[:300]}
+            if text:
+                try:
+                    entry["maybe_text"] = await window.maybe_text()
+                except Exception as e:
+                    entry["maybe_text"] = f"<{type(e).__name__}>"
+                hits_at = []
+                for off in range(640, 800, 8):
+                    try:
+                        t = await window.read_wide_string_from_offset(off)
+                        if t and t.isprintable() and len(t) < 2000:
+                            hits_at.append(off)
+                    except Exception:
+                        pass
+                entry["text_offsets"] = hits_at
+            out.append(entry)
+    elif text and (pattern is None or pattern.search(text) or pattern.search(name)):
         out.append({"path": here, "text": text[:300]})
     try:
         children = await window.children()
     except Exception:
         children = []
     for ch in children:
-        await walk_ui(ch, here, out, pattern, max_items, depth + 1, stats)
+        await walk_ui(ch, here, out, pattern, max_items, depth + 1, stats, names_mode)
 
 
 _OBJECTIVE_RX = re.compile(
@@ -78,22 +118,18 @@ async def quest_texts(client) -> dict:
     - bar: first other visible text that reads like an objective (bottom quest bar)."""
     from src.paths import quest_name_path
     from src.utils import get_window_from_path, is_visible_by_path
-    out: dict[str, Any] = {"helper_goal": None, "bar": None}
+    out: dict[str, Any] = {"goal": None, "arrow_distance": None}
     try:
         if await is_visible_by_path(client, quest_name_path):
             w = await get_window_from_path(client.root_window, quest_name_path)
-            out["helper_goal"] = clean_markup(await w.maybe_text()) if w else None
+            out["goal"] = clean_markup(await window_text(w)) if w else None
+            dist_path = quest_name_path[:-2] + ["ArrowWindow", "txtDistance"]
+            d = await get_window_from_path(client.root_window, dist_path)
+            out["arrow_distance"] = clean_markup(await window_text(d)) if d else None
+        else:
+            out["helper_hud_visible"] = False
     except Exception as e:
-        out["helper_goal_error"] = type(e).__name__
-    try:
-        hits: list = []
-        await walk_ui(client.root_window, [], hits, _OBJECTIVE_RX, 5)
-        bar = [h for h in hits if "QuestHelperHud" not in h["path"]]
-        if bar:
-            out["bar"] = bar[0]["text"]
-            out["bar_path"] = bar[0]["path"]
-    except Exception as e:
-        out["bar_error"] = type(e).__name__
+        out["error"] = f"{type(e).__name__}: {e}"
     return out
 
 
@@ -175,11 +211,44 @@ async def combat_state(c) -> dict:
     return out
 
 
+async def entities(c, name: str, mobs_only: bool, max_results: int) -> dict:
+    """Loaded entities near this client: internal object name, shown name, position,
+    distance. `name` filters (case-insensitive substring) on either name, also with
+    spaces removed so "Soul Eater" matches "SoulEater"."""
+    from src.sprinty_client import SprintyClient
+    sc = SprintyClient(c)
+    me = await safe(lambda: c.body.position(), None)
+    ents = await (sc.get_mobs() if mobs_only else sc.get_base_entity_list())
+    needle = (name or "").lower()
+    needle_compact = needle.replace(" ", "")
+    rows = []
+    for e in ents:
+        obj = await safe(e.object_name, None)
+        shown = await safe(e.display_name, None)
+        if needle:
+            hay = " ".join(str(x) for x in (obj, shown) if isinstance(x, str)).lower()
+            if needle not in hay and needle_compact not in hay.replace(" ", ""):
+                continue
+        pos = await safe(e.location, None)
+        p = xyz(pos) if pos is not None and not isinstance(pos, str) else None
+        dist = None
+        if p and me is not None and not isinstance(me, str):
+            dist = round(((p[0]-me.x)**2 + (p[1]-me.y)**2 + (p[2]-me.z)**2) ** 0.5)
+        rows.append({"object_name": obj, "display_name": shown, "position": p, "distance": dist})
+    rows.sort(key=lambda r: (r["distance"] is None, r["distance"] or 0))
+    return {"count": len(rows), "entities": rows[:max_results]}
+
+
 async def ui_text(c, pattern: Optional[str], max_results: int) -> dict:
+    """pattern "names:<regex>" lists windows by NAME (with type/text) instead of
+    searching text; "names:" alone lists every visible window."""
+    names_mode = bool(pattern) and pattern.startswith("names:")
+    if names_mode:
+        pattern = pattern[len("names:"):]
     rx = re.compile(pattern, re.IGNORECASE) if pattern else None
     hits: list = []
     stats: dict = {}
-    await walk_ui(c.root_window, [], hits, rx, max_results, 0, stats)
+    await walk_ui(c.root_window, [], hits, rx, max_results, 0, stats, names_mode)
     return {"windows_visited": stats.get("visited", 0), "results": hits}
 
 
