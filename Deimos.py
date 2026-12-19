@@ -1258,31 +1258,34 @@ async def main():
         # waits for combat for every client and handles them seperately.
         async def async_combat(client: Client):
             while True:
-                await asyncio.sleep(1)
-                if not freecam_status:
+                try:
+                    await asyncio.sleep(1)
+                    if freecam_status:
+                        continue
                     while not await client.in_battle():
                         await asyncio.sleep(1)
 
-                    if await client.in_battle():
-                        logger.debug(
-                            f"Client {client.title} in combat, handling combat."
-                        )
+                    logger.debug(f"Client {client.title} in combat, handling combat.")
+                    # CONFIG COMBAT
+                    battle = SprintyCombat(
+                        client, StrCombatConfigProvider(client.combat_config), True
+                    )
+                    await battle.wait_for_combat()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    # Any error (e.g. duel data briefly unreadable while loading)
+                    # stays inside this client's loop. Raising out of the gather
+                    # used to leave the other clients' loops running orphaned, so a
+                    # restart doubled them up and they fought over the mouse.
+                    logger.exception(f"Client {client.title}: combat loop error; retrying")
+                    await asyncio.sleep(2)
 
-                        # CONFIG COMBAT
-                        battle = SprintyCombat(
-                            client, StrCombatConfigProvider(client.combat_config), True
-                        )
-                        try:
-                            await battle.wait_for_combat()
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:
-                            # Keep one client's failure from stopping combat for
-                            # every client (they share one gather).
-                            logger.exception(f"Client {client.title}: combat crashed; will retry")
-                            await asyncio.sleep(2)
-
-        await asyncio.gather(*[async_combat(p) for p in walker.clients])
+        # TaskGroup cancels every client's loop if one escapes, so a restart never
+        # leaves orphans behind
+        async with asyncio.TaskGroup() as tg:
+            for p in walker.clients:
+                tg.create_task(async_combat(p))
 
     async def dialogue_loop():
         # auto advances dialogue for every client, individually and concurrently

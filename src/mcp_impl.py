@@ -849,3 +849,32 @@ async def playstyles() -> list:
             "playstyle": cfg.strip(),
         })
     return out
+
+
+async def _cancel_combat_loops():
+    """Cancel every async_combat task (orphans from a crashed gather included)."""
+    import asyncio
+    from loguru import logger as _l
+    n = 0
+    for t in asyncio.all_tasks():
+        name = getattr(t.get_coro(), "__qualname__", "")
+        if name.endswith("async_combat"):
+            t.cancel(); n += 1
+    for c in S._clients():
+        try:
+            mh = c.mouse_handler
+            if getattr(mh, "_ref_count", 0) or 0:
+                pass
+        except Exception:
+            pass
+    _l.info(f"[mcp] cancelled {n} combat loop task(s)")
+
+
+if _os.environ.get("DEIMOS_MCP_CANCEL_COMBAT", "0") == "1" or globals().get("_RUN_CANCEL_ONCE"):
+    pass
+
+# one-shot for this session (remove after use)
+if S._state.get("loop") is not None and _os.path.exists(_os.path.join(_os.path.dirname(__file__), "..", ".cancel_combat_once")):
+    _os.remove(_os.path.join(_os.path.dirname(__file__), "..", ".cancel_combat_once"))
+    import asyncio as _aio5
+    _aio5.run_coroutine_threadsafe(_cancel_combat_loops(), S._state["loop"])
