@@ -27,6 +27,17 @@ def xyz(p) -> Optional[list]:
         return None
 
 
+def jsonable(v):
+    """Make a tool result JSON-safe: game objects and enums become strings."""
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    if isinstance(v, dict):
+        return {str(k): jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple, set)):
+        return [jsonable(x) for x in v]
+    return str(v)
+
+
 def clean_markup(text: Optional[str]) -> Optional[str]:
     if not text:
         return text
@@ -159,7 +170,7 @@ async def client_summary(c, with_quest_text: bool = True) -> dict:
         a, b = out["position"], helper
         out["distance_to_quest"] = round(((a[0]-b[0])**2 + (a[1]-b[1])**2 + (a[2]-b[2])**2) ** 0.5)
     out["quest_id"] = await safe(c.quest_id, None)
-    return out
+    return jsonable(out)
 
 
 async def combat_state(c) -> dict:
@@ -168,6 +179,20 @@ async def combat_state(c) -> dict:
 
     if not await c.in_battle():
         return {"title": c.title, "in_battle": False}
+    # Keep this read out of Deimos's combat trace logs (they're for Deimos's own decisions).
+    from wizwalker.extensions.wizsprinter import sprinty_combat as _sc
+    _quiet = _sc._dbg_quiet.set(True)
+    try:
+        return await _combat_state_inner(c, SprintyCombat, HangingDisposition)
+    except Exception as e:
+        import traceback
+        return {"title": c.title, "error": f"{type(e).__name__}: {e}",
+                "trace": traceback.format_exc()[-1500:]}
+    finally:
+        _sc._dbg_quiet.reset(_quiet)
+
+
+async def _combat_state_inner(c, SprintyCombat, HangingDisposition) -> dict:
     combat = SprintyCombat(c, None)
     out: dict[str, Any] = {"title": c.title, "in_battle": True}
     out["round"] = await safe(combat.round_number, None)
@@ -208,7 +233,7 @@ async def combat_state(c) -> dict:
         info["hanging"] = hang
         members.append(info)
     out["members"] = members
-    return out
+    return jsonable(out)
 
 
 async def entities(c, name: str, mobs_only: bool, max_results: int) -> dict:
