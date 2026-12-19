@@ -37,6 +37,7 @@ from src import bot_registry, discsdk, updater, wizpatch_runner
 from src import gui as deimosgui
 from src.auto_pet import nomnom
 from src.client_resizing import ClientResizingManager
+from src.debug_logging import setup_logging, teardown_logging
 from src.command_parser import execute_flythrough, parse_command
 from src.config_combat import (
     StrCombatConfigProvider,
@@ -4408,12 +4409,7 @@ def bool_to_string(input: bool):
 
 
 if __name__ == "__main__":
-    current_log = logger.add(
-        f"logs/{tool_name} - {generate_timestamp()}.log",
-        encoding="utf-8",
-        enqueue=True,
-        backtrace=True,
-    )
+    log_sinks = setup_logging(tool_name, generate_timestamp())
 
     # Set up GUI queues before starting anything
     gui_send_queue = queue.Queue()
@@ -4438,4 +4434,4 @@ if __name__ == "__main__":
         settings=settings,
     )
 
-    logger.remove(current_log)
+    teardown_logging(log_sinks)

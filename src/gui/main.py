@@ -457,7 +457,8 @@ def manage_gui(send_queue: queue.Queue, recv_queue: queue.Queue, theme_dict, too
 
     # ==================== Console Sink ====================
     global console_sink
-    console_sink = logger.add(console_psg, colorize=True)
+    # Combat debug trace goes to its own log files only (see src/debug_logging.py).
+    console_sink = logger.add(console_psg, colorize=True, filter=lambda r: not r["extra"].get("combat_debug"))
 
     # ==================== License Popup ====================
     license_dialog = QDialog(window)

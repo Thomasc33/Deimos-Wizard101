@@ -17,3 +17,6 @@ dist/
 !.gitignore
 .*
 target/
+
+# local runs
+logs/

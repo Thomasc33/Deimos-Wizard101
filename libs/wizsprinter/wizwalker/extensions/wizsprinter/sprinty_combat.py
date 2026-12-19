@@ -24,12 +24,21 @@ from collections import Counter
 # Off by default; flip to True (or set the env var DEIMOS_COMBAT_DEBUG=1) to
 # resurface the verbose verb/predicate/dispatch traces used during development.
 import os as _os
+import contextvars as _contextvars
+from loguru import logger as _logger
 _DEBUG = _os.environ.get("DEIMOS_COMBAT_DEBUG", "").lower() in ("1", "true", "yes")
+
+# Which client (p1, p2, ...) the current asyncio task is handling. Set in
+# handle_round so every trace line, including ones from helpers, is tagged.
+_dbg_client = _contextvars.ContextVar("deimos_dbg_client", default="?")
+_dbg_quiet = _contextvars.ContextVar("deimos_dbg_quiet", default=False)
 
 
 def _dbg(msg: str) -> None:
-    if _DEBUG:
-        print(msg)
+    # Was print(): invisible in the windowed exe. Route through loguru so
+    # src/debug_logging.py can write combat.log and combat-<client>.log.
+    if _DEBUG and not _dbg_quiet.get():
+        _logger.bind(combat_debug=True, client=_dbg_client.get()).debug(msg)
 
 
 async def _flatten_effect(effect, out: List, depth: int = 0):
@@ -1011,6 +1020,69 @@ class SprintyCombat(CombatHandler):
             _dbg(f"[REQ-DBG] hanging_conversion EXCEPTION: {type(e).__name__}: {e}")
             return False
 
+    async def _dump_round_state(self, real_round: int):
+        """Debug-only snapshot at the start of each planning phase: this
+        client's hand (internal + display names, castable or not) and every
+        combatant's health, mana, pips and hanging-effect counts, i.e. exactly
+        what playstyle conditions see."""
+        if not _DEBUG:
+            return
+        try:
+            _dbg(f"[STATE] ===== round {real_round} =====")
+            for ci, card in enumerate(await self.get_cards()):
+                try:
+                    internal = await card.name()
+                except Exception as e:
+                    internal = f"<{type(e).__name__}>"
+                try:
+                    shown = await card.display_name()
+                except Exception as e:
+                    shown = f"<{type(e).__name__}>"
+                _dbg(f"[STATE] hand[{ci}] name={internal!r} display={shown!r}")
+            try:
+                castable_names = [await c.name() for c in await self.get_castable_cards()]
+                _dbg(f"[STATE] castable now: {castable_names}")
+            except Exception as e:
+                _dbg(f"[STATE] castable read failed: {type(e).__name__}: {e}")
+
+            me = None
+            try:
+                me = await self.get_client_member()
+            except Exception:
+                pass
+            me_id = await me.owner_id() if me is not None else None
+
+            for mi, m in enumerate(await self.get_members()):
+                async def _r(fn, default="?"):
+                    try:
+                        return await fn()
+                    except Exception:
+                        return default
+                name = await _r(m.name)
+                role = "player" if await _r(m.is_player, False) else ("BOSS" if await _r(m.is_boss, False) else "mob")
+                if me_id is not None and await _r(m.owner_id, None) == me_id:
+                    role += "/SELF"
+                hp, mhp = await _r(m.health), await _r(m.max_health)
+                mana, mmana = await _r(m.mana), await _r(m.max_mana)
+                pips = f"{await _r(m.normal_pips)}+{await _r(m.power_pips)}P+{await _r(m.shadow_pips)}S"
+                hang = []
+                quiet = _dbg_quiet.set(True)  # don't log 8 [COND-DBG] lines per member
+                try:
+                    for cat in ("charms", "wards", "over_time", "auras"):
+                        try:
+                            good = await self._count_hanging_effects(m, cat, HangingDisposition.beneficial)
+                            bad = await self._count_hanging_effects(m, cat, HangingDisposition.harmful)
+                            hang.append(f"{cat}=+{good}/-{bad}")
+                        except Exception as e:
+                            hang.append(f"{cat}=<{type(e).__name__}>")
+                finally:
+                    _dbg_quiet.reset(quiet)
+                dead = " DEAD" if await _r(m.is_dead, False) else ""
+                stun = " STUNNED" if await _r(m.is_stunned, False) else ""
+                _dbg(f"[STATE] member[{mi}] {name!r} ({role}){dead}{stun} hp={hp}/{mhp} mana={mana}/{mmana} pips={pips} {' '.join(hang)}")
+        except Exception as e:
+            _dbg(f"[STATE] EXCEPTION: {type(e).__name__}: {e}")
+
     async def _inspect_deck_once(self):
         """One-shot dump of every card's full effect tree to verify field semantics
         (especially HangingConversionSpellEffect.apply_to_effect_source). Runs once
@@ -1782,11 +1854,14 @@ class SprintyCombat(CombatHandler):
         #     pass
         async with self.client.mouse_handler:
             self.config.attach_combat(self) # For safety. Could probably also do this in handle_comba
+            _dbg_client.set(str(getattr(self.client, "title", "?")))
 
             real_round = await self.round_number()
-            _dbg_castable = await self.get_castable_cards()
-            _dbg_names = [await c.name() for c in _dbg_castable]
-            _dbg(f"[MT-DBG] castable cards: {_dbg_names}")
+            if _DEBUG:
+                _dbg_castable = await self.get_castable_cards()
+                _dbg_names = [await c.name() for c in _dbg_castable]
+                _dbg(f"[MT-DBG] castable cards: {_dbg_names}")
+                await self._dump_round_state(real_round)
             await self._inspect_deck_once()
             self.cur_card_count = len(await self.get_cards()) + (await self.get_card_counts())[0]
                 
@@ -1821,10 +1896,12 @@ class SprintyCombat(CombatHandler):
                     else:
                         self.rel_round_offset -= 1
                     if round_config is not None:
-                        for p in round_config.priorities:  # go through rounds priorities
+                        for pi, p in enumerate(round_config.priorities):  # go through rounds priorities
                             if await self.try_execute_config(p):
+                                _dbg(f"[DECISION] round {real_round}: used priority #{pi}: {p.move} @ {p.target}")
                                 break  # we found a working priority and managed to cast it
                         else:
+                            _dbg(f"[DECISION] round {real_round}: no priority matched -> PASS")
                             await self.pass_button()
                     else:  # Very bad. Probably using empty config
                         await self.config.handle_no_cards_given()
