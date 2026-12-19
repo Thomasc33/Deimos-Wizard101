@@ -688,3 +688,70 @@ if _os.environ.get("DEIMOS_MCP_CURSOR_FIX", "0") == "1":
     _loop = S._state.get("loop")
     if _loop is not None:
         _aio.run_coroutine_threadsafe(_cursor_fix_all(), _loop)
+
+
+# ------------------------------------------------- bool_two candidate disasm
+async def _disasm_candidates():
+    from loguru import logger as _l
+    try:
+        await _disasm_inner(_l)
+    except Exception as e:
+        import traceback
+        _l.info("[disasm] failed: " + traceback.format_exc())
+
+
+async def _disasm_inner(_l):
+    import iced_x86
+    c = S._clients()[0]
+    hh = c.hook_handler
+    out = []
+    pats = [rb"\xC6[\x80-\x87]...\x00\x00\x33\xFF\x89", rb"\xC6\x43\x2D[\x00\x01]\xFF\x50\x18\x66\xC7"]
+    for pat in pats:
+        try:
+            r = await hh.pattern_scan(pat, module="WizardGraphicalClient.exe", return_multiple=True)
+        except Exception as e:
+            out.append(f"--- {pat!r}: {e!r}")
+            continue
+        for a in (r if isinstance(r, list) else [r]):
+            start = a - 0x60
+            data = await hh.read_bytes(start, 0xA0)
+            dec = iced_x86.Decoder(64, data, ip=start)
+            fmt = iced_x86.Formatter(iced_x86.FormatterSyntax.INTEL)
+            lines = []
+            for ins in dec:
+                mark = " <==" if ins.ip <= a < ins.ip + ins.len else ""
+                lines.append(f"  {ins.ip:#x}: {fmt.format(ins)}{mark}")
+            out.append(f"--- {pat!r} @ {a:#x}\n" + "\n".join(lines))
+    _l.info("[disasm]\n" + "\n".join(out))
+
+
+if _os.environ.get("DEIMOS_MCP_DISASM", "0") == "1":
+    import asyncio as _aio2
+    if S._state.get("loop") is not None:
+        _aio2.run_coroutine_threadsafe(_disasm_candidates(), S._state["loop"])
+
+
+async def _apply_bool_two_live():
+    from loguru import logger as _l
+    for c in S._clients():
+        try:
+            hh = c.hook_handler
+            a = await hh.pattern_scan(
+                rb"\x66\xC7\x81..\x00\x00\x00\x00\xC6\x81...\x00\x00\x33\xFF\x89",
+                module="WizardGraphicalClient.exe", return_multiple=True)
+            hits = a if isinstance(a, list) else [a]
+            if len(hits) != 1:
+                _l.info(f"[bool_two live] {c.title}: {len(hits)} hits, not touching")
+                continue
+            addr = hits[0] + 9 + 6
+            before = await hh.read_bytes(addr, 1)
+            await hh.write_bytes(addr, b"\x01")
+            _l.info(f"[bool_two live] {c.title}: {addr:#x} {before.hex()} -> 01")
+        except Exception as e:
+            _l.info(f"[bool_two live] {c.title}: failed {e!r}")
+
+
+if _os.environ.get("DEIMOS_MCP_BOOL_TWO_LIVE", "1") == "1" and not globals().get("_BOOL_TWO_DONE"):
+    import asyncio as _aio3
+    if S._state.get("loop") is not None:
+        _aio3.run_coroutine_threadsafe(_apply_bool_two_live(), S._state["loop"])

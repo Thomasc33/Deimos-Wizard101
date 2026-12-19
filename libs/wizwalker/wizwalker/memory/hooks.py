@@ -683,9 +683,18 @@ class MouselessCursorMoveHook(User32GetClassInfoBaseHook):
                     module="WizardGraphicalClient.exe",
                 )
             except PatternFailed:
-                # Gone in the late-2026 client; no unique replacement known yet.
-                logger.warning("mouseless: second toggle-bool pattern not found; continuing without it")
-                a = None
+                # Late-2026 client: same input-reset function, now addressed via rcx:
+                #   mov word [rcx+84h],0 / mov byte [rcx+1B8h],0 / xor edi,edi / mov [rcx+52Ch],edi
+                # Return the address of the byte mov so "+6" below still lands on its imm8.
+                try:
+                    a = await self.pattern_scan(
+                        rb"\x66\xC7\x81..\x00\x00\x00\x00\xC6\x81...\x00\x00\x33\xFF\x89",
+                        module="WizardGraphicalClient.exe",
+                    )
+                    a += 9
+                except PatternFailed:
+                    logger.warning("mouseless: second toggle-bool pattern not found; continuing without it")
+                    a = None
             self._cache("bool_two_address", a)
             bool_two_address = a
         else:
