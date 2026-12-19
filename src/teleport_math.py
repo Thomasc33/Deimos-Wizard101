@@ -838,7 +838,9 @@ async def collision_tp(client: Client, xyz: XYZ = None, leader_client: Client = 
 
     # Don't hammer a target the game keeps refusing (e.g. the quest helper points
     # into a sub-zone reached by a teleporter, so the spot isn't in this zone).
-    _key = (client.title, await client.zone_name(), round(target_xyz.x), round(target_xyz.y))
+    # keyed by where we start too: from another room (after a teleporter) it may work
+    _key = (client.title, await client.zone_name(), round(target_xyz.x), round(target_xyz.y),
+            round(starting_xyz.x / 2000), round(starting_xyz.y / 2000))
     _until = _REFUSED_TARGETS.get(_key, 0.0)
     if time.monotonic() < _until:
         if not _REFUSED_LOGGED.get(_key):
@@ -949,6 +951,20 @@ async def collision_tp(client: Client, xyz: XYZ = None, leader_client: Client = 
         if await _retreat_toward(client, safe_xyz, starting_xyz, zone_name):
             await _walk_remaining_to_target(client, target_xyz, world, zone_name, player_radius)
             return
+        # Refused from here: the target may be in another room of this zone that's only
+        # reached by a teleporter pad (dungeon hubs). Learn/use the pads.
+        if not door:
+            from src import teleporter_routes
+            if not teleporter_routes.ROUTING.get():
+                try:
+                    if await teleporter_routes.route_to(client, target_xyz):
+                        return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.debug(f"[collision_tp] {client.title}: teleporter routing failed ({e!r})")
+                if calc_Distance(await client.body.position(), starting_xyz) > 600:
+                    return  # routing moved us somewhere else; don't navmap from a stale start
         logger.debug(
             f"[collision_tp] {client.title}: collision point never landed (unmodeled collider "
             f"or rejected teleport); falling back to navmap TP"

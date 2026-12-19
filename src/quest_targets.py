@@ -728,9 +728,17 @@ async def travel_toward(client, zone: str, hops: int = 1) -> bool:
         if here == zone:
             return True
         db = poi_db()
+        try:
+            from src import teleporter_routes
+
+            teleporter_routes.merge_into(db)  # doors learned by riding teleporters
+        except Exception:
+            teleporter_routes = None
         route = zone_route(db, here, zone)
         if not route:
             logger.info(f"[quest] {client.title}: no known way from {here} to {zone}")
+            if teleporter_routes and await teleporter_routes.explore_for_zone(client, zone):
+                continue
             return False
         next_zone, door, gate = route[0]
         logger.info(f"[quest] {client.title}: {here} -> {next_zone}{' by the spiral door' if gate else ''} "
