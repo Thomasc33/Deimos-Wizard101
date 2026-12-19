@@ -19,7 +19,9 @@ import threading
 from loguru import logger
 
 FORMAT = "{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {name}:{function}:{line} - {message}"
-TRACE_FORMAT = "{time:HH:mm:ss.SSS} | {extra[client]: <4} | {message}"
+current_folder = None  # absolute path of this launch's log folder, set by setup_logging
+
+TRACE_FORMAT ="{time:HH:mm:ss.SSS} | {extra[client]: <4} | {message}"
 
 
 def debug_enabled() -> bool:
@@ -60,6 +62,8 @@ def setup_logging(tool_name: str, timestamp: str) -> list:
     """Adds the file sinks and returns their ids (pass to teardown_logging)."""
     folder = os.path.join("logs", f"{tool_name} - {timestamp}")
     os.makedirs(folder, exist_ok=True)
+    global current_folder
+    current_folder = os.path.abspath(folder)
 
     # Keep the terminal (loguru's default stderr sink) free of the combat trace.
     try:

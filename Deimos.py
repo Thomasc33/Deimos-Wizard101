@@ -38,6 +38,7 @@ from src import gui as deimosgui
 from src.auto_pet import nomnom
 from src.client_resizing import ClientResizingManager
 from src.debug_logging import setup_logging, teardown_logging
+from src import debug_logging, mcp_server
 from src.command_parser import execute_flythrough, parse_command
 from src.config_combat import (
     StrCombatConfigProvider,
@@ -4159,6 +4160,25 @@ async def main():
     global walker
     walker = ClientHandler()
     # walker.clients = []
+
+    # Read-only MCP server for live inspection (src/mcp_server.py).
+    def _mcp_status():
+        return {
+            "questing": questing_status,
+            "combat": combat_status,
+            "sigil": sigil_status,
+            "dialogue": dialogue_status,
+            "speedhack": speed_status,
+            "freecam": freecam_status,
+            "hitter_client": hitter_client,
+            "questing_leader_pid": globals().get("questing_leader_pid"),
+            "version": globals().get("tool_version"),
+        }
+    try:
+        mcp_server.start(asyncio.get_running_loop(), lambda: walker.clients, _mcp_status,
+                         debug_logging.current_folder)
+    except Exception as e:
+        logger.opt(exception=e).error("MCP server failed to start")
     global gui_task
     gui_task = asyncio.create_task(handle_gui())
     await asyncio.sleep(2)
