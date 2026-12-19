@@ -95,9 +95,10 @@ def _build_server():
     server = MCPServer(
         name="deimos",
         instructions=(
-            "Read-only view into a running Deimos (Wizard101 automation) session. "
+            "View into a running Deimos (Wizard101 automation) session. "
             "Clients are addressed by Deimos title (p1, p2, ...), wizard name or account name. "
-            "Nothing here sends input to the game."
+            "Everything is read-only except set_playstyle, which changes Deimos's combat "
+            "playstyles (not the game). Nothing here sends input to the game."
         ),
         log_level="WARNING",
     )
@@ -180,6 +181,14 @@ def _build_server():
                 if rx is None or rx.search(line):
                     tail.append(line.rstrip("\n"))
         return "\n".join(tail) or "(no matching lines)"
+
+    @server.tool(description="Set Deimos combat playstyles, like loading them in the Combat Config tab. Give text, or file (a path, or a name in Documents/Deimos Playstyles). Sections: ###storm/###life/... (school), ###<account>, ###<wizard>, ###p1, ###default; lines before any header are the default. Saved as the startup playstyle. Applies from each client's next fight. Returns what each client got.")
+    async def set_playstyle(text: str = "", file: str = "") -> list:
+        return await _on_deimos(_impl().set_playstyle(text, file))
+
+    @server.tool(description="Current playstyle per client, with its school and account (what ###section it matches).")
+    async def playstyles() -> list:
+        return await _on_deimos(_impl().playstyles())
 
     @server.tool(description="Developer: reload src/mcp_impl.py (tool logic) from disk without restarting Deimos. Tool names and parameters don't change until a restart.")
     async def reload_tools() -> str:

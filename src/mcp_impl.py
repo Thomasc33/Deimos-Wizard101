@@ -764,3 +764,88 @@ for _c in S._clients():
         _c.mouse_handler.click_hold = 0.05
     except Exception:
         pass
+
+
+async def _probe_identity():
+    from loguru import logger as _l
+    for c in S._clients():
+        row = {"title": c.title, "account": getattr(c, "account_name", None)}
+        co = c.client_object
+        for f in ("display_name", "object_name"):
+            fn = getattr(co, f, None)
+            if fn:
+                row[f] = await safe(fn, None)
+        try:
+            tmpl = await co.object_template()
+            row["template_display"] = await safe(tmpl.display_name, None) if tmpl else None
+            row["template_name"] = await safe(tmpl.object_name, None) if tmpl else None
+        except Exception as e:
+            row["template_err"] = repr(e)
+        try:
+            st = c.stats
+            for f in ("school", "primary_school", "primary_school_id", "school_id"):
+                fn = getattr(st, f, None)
+                if fn:
+                    row[f] = await safe(fn, None)
+        except Exception as e:
+            row["stats_err"] = repr(e)
+        _l.info(f"[identity] {row}")
+
+
+if _os.environ.get("DEIMOS_MCP_IDENTITY", "0") == "1" and S._state.get("loop") is not None:
+    import asyncio as _aio4
+    _aio4.run_coroutine_threadsafe(_probe_identity(), S._state["loop"])
+
+
+# ---------------------------------------------------------------- playstyles
+def _playstyle_dir() -> str:
+    return _os.path.join(_os.path.expanduser("~"), "Documents", "Deimos Playstyles")
+
+
+def _read_playstyle_file(name: str) -> str:
+    cands = [name]
+    if not _os.path.isabs(name):
+        cands = [_os.path.join(_playstyle_dir(), name), _os.path.join(_playstyle_dir(), name + ".txt")]
+    for p in cands:
+        if _os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                return f.read()
+    raise FileNotFoundError(f"no playstyle file {name!r} (looked in {_playstyle_dir()})")
+
+
+def _main():
+    import sys
+    return sys.modules["__main__"]
+
+
+async def set_playstyle(text: str = "", file: str = "") -> list:
+    from src.config_combat import StrCombatConfigProvider, resolve_client_combat_configs, default_config
+    if file:
+        text = _read_playstyle_file(file)
+    if not text.strip():
+        raise ValueError("give text or file")
+    clients = S._clients()
+    m = _main()
+    for c in clients:
+        if not getattr(c, "school_name", None) and hasattr(m, "_detect_school"):
+            await m._detect_school(c)
+    # validate every client's section before applying anything
+    resolved = resolve_client_combat_configs(text, clients, default_config)
+    for c, cfg in resolved:
+        StrCombatConfigProvider(cfg)
+    m._apply_playstyle_text(text, clients)
+    m._save_last_playstyle(text)
+    return await playstyles()
+
+
+async def playstyles() -> list:
+    out = []
+    for c in S._clients():
+        cfg = str(getattr(c, "combat_config", "") or "")
+        out.append({
+            "client": c.title,
+            "account": getattr(c, "account_name", None),
+            "school": getattr(c, "school_name", None),
+            "playstyle": cfg.strip(),
+        })
+    return out

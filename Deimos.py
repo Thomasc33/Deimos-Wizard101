@@ -688,10 +688,20 @@ async def _register_player_labels(client):
         gid = await client.client_object.global_id_full()
     except Exception:
         return
-    for attr in ("account_name", "wizard_name"):
+    for attr in ("account_name", "wizard_name", "school_name"):
         v = getattr(client, attr, None)
         if v:
             KNOWN_PLAYER_GIDS[str(v).strip().lower()] = gid
+
+
+async def _detect_school(client):
+    """client.school_name = 'storm' etc., used for ###school playstyle sections."""
+    from src.combat_objects import school_id_to_names
+    try:
+        sid = await client.stats.school_id()
+        client.school_name = next((k.lower() for k, v in school_id_to_names.items() if v == sid), None)
+    except Exception:
+        client.school_name = getattr(client, "school_name", None)
 
 
 def _apply_playstyle_text(text: str, clients):
@@ -702,7 +712,7 @@ def _apply_playstyle_text(text: str, clients):
     for client, cfg in configs:
         client.combat_config = cfg
         first = (cfg.strip().splitlines() or [""])[0][:60]
-        logger.info(f"Playstyle for {client.title} ({getattr(client, 'account_name', None)}): {first}...")
+        logger.info(f"Playstyle for {client.title} ({getattr(client, 'account_name', None)}, {getattr(client, 'school_name', None)}): {first}...")
 
 
 @logger.catch()
@@ -1823,6 +1833,7 @@ async def main():
         client.automatic_team_based_combat = automatic_team_based_combat
         client.latest_drops = ""
         client.combat_config = default_config
+        await _detect_school(client)
         # Reuse the last playstyle loaded in the GUI (saved to %APPDATA%/Deimos).
         _last = _load_last_playstyle()
         if _last:
@@ -1880,6 +1891,7 @@ async def main():
             await _init_client_attrs(nc)
             nick = launched_account_map.get(handle)
             nc.account_name = nick  # exposed by the MCP server
+            await _detect_school(nc)
             await _register_player_labels(nc)
             _last = _load_last_playstyle()
             if _last:

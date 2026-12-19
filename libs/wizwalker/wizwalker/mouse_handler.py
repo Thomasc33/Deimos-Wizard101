@@ -159,11 +159,15 @@ class MouseHandler:
             # TODO: test passing use_post
             await self.set_mouse_position(x, y)
             await asyncio.sleep(self.click_predelay)
+            # the game sometimes hit-tests with the message's own position, so
+            # carry the client coords in lParam (was 0 -> clicks landed at 0,0)
+            lparam = ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+            send_method(self.client.window_handle, 0x200, 0, lparam)
             # mouse button down
-            send_method(self.client.window_handle, button_down_message, 1, 0)
+            send_method(self.client.window_handle, button_down_message, 1, lparam)
             await asyncio.sleep(max(sleep_duration, self.click_hold))
             # mouse button up
-            send_method(self.client.window_handle, button_down_message + 1, 0, 0)
+            send_method(self.client.window_handle, button_down_message + 1, 0, lparam)
             # move mouse outside of client area
             await self.set_mouse_position(-100, -100)
 

@@ -82,7 +82,7 @@ _SECTION = re.compile(r"^\s*###\s*(.+?)\s*$")
 
 def _client_labels(client) -> List[str]:
     labels = []
-    for attr in ("title", "account_name", "wizard_name"):
+    for attr in ("title", "account_name", "wizard_name", "school_name"):
         v = getattr(client, attr, None)
         if v:
             labels.append(str(v).strip().lower())
@@ -96,6 +96,7 @@ def resolve_client_combat_configs(input_data: str, clients: list, default: str) 
         ###p1             - client index (as before; changes every launch)
         ###MyAccount      - vault account nickname
         ###MyWizardName   - wizard name (when Deimos knows it)
+        ###storm          - school (fire, ice, storm, myth, life, death, balance)
         ###default        - clients no other section names
 
     Lines before the first header also act as the default. Matching is
