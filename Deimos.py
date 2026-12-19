@@ -1805,6 +1805,7 @@ async def main():
                 pass
             await _init_client_attrs(nc)
             nick = launched_account_map.get(handle)
+            nc.account_name = nick  # exposed by the MCP server
             logger.info(f"Auto-hooked vault-launched client '{nc.title}' ({nick}).")
             _restart_always_on_tasks()
             _restart_active_toggle_tasks()

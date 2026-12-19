@@ -25,6 +25,9 @@ _state: dict = {
     "log_folder": None,    # str
 }
 
+# pid -> wizard name seen as this client's own combatant in combat_state.
+_learned_names: dict = {}
+
 # Bounded in-memory copy of recent log lines, so recent_log works even when
 # the files are large. Fed by a loguru sink added in start().
 _recent = deque(maxlen=5000)
@@ -89,23 +92,74 @@ def _xyz(p) -> Optional[list]:
         return None
 
 
-async def _quest_objective(client) -> Optional[str]:
-    """Non-blocking read of the quest tracker text (None if not visible).
-    Deimos's own get_quest_name() waits forever when the tracker is hidden."""
+def _clean_markup(text: Optional[str]) -> Optional[str]:
+    if not text:
+        return text
+    return re.sub(r"</?[^>]{1,20}>", "", text).strip()
+
+
+async def _walk_ui(window, path: list, out: list, pattern, max_items: int, depth: int = 0):
+    """Depth-first walk of the UI tree collecting visible windows with text."""
+    if len(out) >= max_items or depth > 40:
+        return
+    try:
+        if not await window.is_visible():
+            return
+    except Exception:
+        return
+    try:
+        name = await window.name()
+    except Exception:
+        name = "?"
+    here = path + [name]
+    try:
+        text = _clean_markup(await window.maybe_text())
+    except Exception:
+        text = None
+    if text and (pattern is None or pattern.search(text) or pattern.search(name)):
+        out.append({"path": here, "text": text[:300]})
+    try:
+        children = await window.children()
+    except Exception:
+        children = []
+    for ch in children:
+        await _walk_ui(ch, here, out, pattern, max_items, depth + 1)
+
+
+async def _quest_texts(client) -> dict:
+    """Quest text from both places the game shows it, without blocking.
+    Deimos's own get_quest_name() waits forever when the tracker is hidden.
+    - helper_goal: quest helper HUD goal (empty when the helper has no target)
+    - bar: any other visible text window under windowHUD that looks like an
+      objective (e.g. the bottom quest bar: "Defeat Soul Eater in ...")."""
     from src.paths import quest_name_path
     from src.utils import get_window_from_path, is_visible_by_path
-    if not await is_visible_by_path(client, quest_name_path):
-        return None
-    w = await get_window_from_path(client.root_window, quest_name_path)
-    text = await w.maybe_text() if w else None
-    if text:
-        text = text.replace("<center>", "").replace("</center>", "")
-    return text
+    out: dict[str, Any] = {"helper_goal": None, "bar": None}
+    try:
+        if await is_visible_by_path(client, quest_name_path):
+            w = await get_window_from_path(client.root_window, quest_name_path)
+            out["helper_goal"] = _clean_markup(await w.maybe_text()) if w else None
+    except Exception as e:
+        out["helper_goal_error"] = type(e).__name__
+    try:
+        hits: list = []
+        rx = re.compile(r"^(defeat|talk|collect|go to|explore|find|use|speak|meet|return|visit|enter|win|destroy|interact)\b", re.I)
+        await _walk_ui(client.root_window, [], hits, rx, 5)
+        bar = [h for h in hits if "QuestHelperHud" not in h["path"]]
+        if bar:
+            out["bar"] = bar[0]["text"]
+            out["bar_path"] = bar[0]["path"]
+    except Exception as e:
+        out["bar_error"] = type(e).__name__
+    return out
 
 
 async def _client_summary(c) -> dict:
     out: dict[str, Any] = {"title": getattr(c, "title", "?"), "pid": getattr(c, "process_id", None)}
-    out["wizard"] = await _safe(lambda: c.client_object.display_name(), None)
+    # The player object has no template display name, so wizard_name comes from
+    # Deimos (character screen) or is learned from combat_state; account from the vault launch.
+    out["wizard"] = getattr(c, "wizard_name", None) or _learned_names.get(getattr(c, "process_id", None))
+    out["account"] = getattr(c, "account_name", None)
     out["zone"] = await _safe(c.zone_name, None)
     out["loading"] = await _safe(c.is_loading, None)
     out["in_battle"] = await _safe(c.in_battle, None)
@@ -114,12 +168,15 @@ async def _client_summary(c) -> dict:
     out["position"] = _xyz(pos) if pos is not None and not isinstance(pos, str) else None
     out["hp"] = [await _safe(c.stats.current_hitpoints, None), await _safe(c.stats.max_hitpoints, None)]
     out["mana"] = [await _safe(c.stats.current_mana, None), await _safe(c.stats.max_mana, None)]
-    out["level"] = await _safe(c.stats.reference_level, None)
-    out["quest_objective"] = await _safe(lambda: _quest_objective(c), None)
+    # stats.reference_level is what Deimos itself uses as "character_level".
+    out["reference_level"] = await _safe(c.stats.reference_level, None)
+    out["quest"] = await _safe(lambda: _quest_texts(c), None)
     qpos = await _safe(lambda: c.quest_position.position(), None)
     out["quest_helper_position"] = _xyz(qpos) if qpos is not None and not isinstance(qpos, str) else None
-    if out["position"] and out["quest_helper_position"]:
-        a, b = out["position"], out["quest_helper_position"]
+    helper = out["quest_helper_position"]
+    out["quest_helper_has_target"] = bool(helper) and any(abs(v) > 0.5 for v in helper)
+    if out["position"] and out["quest_helper_has_target"]:
+        a, b = out["position"], helper
         out["distance_to_quest"] = round(((a[0]-b[0])**2 + (a[1]-b[1])**2 + (a[2]-b[2])**2) ** 0.5)
     out["quest_id"] = await _safe(c.quest_id, None)
     return out
@@ -139,10 +196,17 @@ async def _combat_state(c) -> dict:
         hand.append({"name": await _safe(card.name, None), "display": await _safe(card.display_name, None)})
     out["hand"] = hand
     out["castable"] = [await _safe(x.name, None) for x in (await _safe(combat.get_castable_cards, []) or [])]
+    me = await _safe(lambda: combat.get_client_member(retries=2, sleep_time=0.2), None)
+    me_owner = await _safe(me.owner_id, None) if me is not None and not isinstance(me, str) else None
     members = []
     for m in await _safe(combat.get_members, []) or []:
+        is_self = me_owner is not None and await _safe(m.owner_id, None) == me_owner
+        mname = await _safe(m.name, None)
+        if is_self and isinstance(mname, str) and not mname.startswith("<"):
+            _learned_names[getattr(c, "process_id", None)] = mname
         info: dict[str, Any] = {
-            "name": await _safe(m.name, None),
+            "name": mname,
+            "self": is_self,
             "player": await _safe(m.is_player, None),
             "boss": await _safe(m.is_boss, None),
             "dead": await _safe(m.is_dead, None),
@@ -223,6 +287,7 @@ def _build_server():
             "Clients are addressed by Deimos title (p1, p2, ...) or by wizard name. "
             "Nothing here sends input to the game."
         ),
+        log_level="WARNING",
     )
 
     @server.tool(description="Deimos toggles (questing, combat, sigil, dialogue, speed, freecam), settings, hooked client titles and the current log folder.")
@@ -252,6 +317,18 @@ def _build_server():
         fmt = "png" if format.lower() == "png" else "jpeg"
         data = await asyncio.to_thread(_screenshot_png_or_jpeg, c.window_handle, scale, fmt)
         return Image(data=data, format=fmt)
+
+    @server.tool(description="Search one client's visible game UI for text (window path + text). Optional regex; max 100 results. Useful to read quest bars, dialogs, popups and buttons.")
+    async def ui_text(client: str, pattern: str = "", max_results: int = 40) -> list:
+        c = _find_client(client)
+        rx = re.compile(pattern, re.IGNORECASE) if pattern else None
+        max_results = max(1, min(100, max_results))
+
+        async def run():
+            hits: list = []
+            await _walk_ui(c.root_window, [], hits, rx, max_results)
+            return hits
+        return await _on_deimos(run(), timeout=30)
 
     @server.tool(description="Recent Deimos log lines from memory (all levels, newest last). Optional regex filter and line count (max 2000).")
     async def recent_log(lines: int = 200, pattern: str = "") -> str:
