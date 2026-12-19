@@ -1,3 +1,4 @@
+import time
 import asyncio
 from wizwalker import XYZ, Orient, Client, Keycode
 from wizwalker.file_readers.wad import Wad
@@ -758,6 +759,12 @@ async def strict_landing(client: Client, target_xyz: XYZ):
         return None
 
 
+# (client, zone, x, y) -> monotonic time until which we don't retry a refused target
+_REFUSED_TARGETS: dict = {}
+_REFUSED_LOGGED: dict = {}
+_REFUSED_COOLDOWN = 120.0
+
+
 async def collision_tp(client: Client, xyz: XYZ = None, leader_client: Client = None, door: bool = None):
     """Teleport by solving the zone's collision geometry — a single, decisive teleport.
 
@@ -795,6 +802,20 @@ async def collision_tp(client: Client, xyz: XYZ = None, leader_client: Client = 
     )
     if calc_Distance(starting_xyz, target_xyz) <= 5.0:
         return  # already there
+
+    # Don't hammer a target the game keeps refusing (e.g. the quest helper points
+    # into a sub-zone reached by a teleporter, so the spot isn't in this zone).
+    _key = (client.title, await client.zone_name(), round(target_xyz.x), round(target_xyz.y))
+    _until = _REFUSED_TARGETS.get(_key, 0.0)
+    if time.monotonic() < _until:
+        if not _REFUSED_LOGGED.get(_key):
+            logger.info(
+                f"[collision_tp] {client.title}: the game keeps refusing the teleport to {target_xyz}; "
+                f"it's probably in another area (use the door/teleporter the arrow points at). "
+                f"Not retrying for {int(_until - time.monotonic())}s."
+            )
+            _REFUSED_LOGGED[_key] = True
+        return
 
     safe_xyz = None
     reason = "unavailable"
@@ -883,6 +904,8 @@ async def collision_tp(client: Client, xyz: XYZ = None, leader_client: Client = 
             f"[collision_tp] {client.title}: collision point never landed (unmodeled collider "
             f"or rejected teleport); falling back to navmap TP"
         )
+        _REFUSED_TARGETS[_key] = time.monotonic() + _REFUSED_COOLDOWN
+        _REFUSED_LOGGED.pop(_key, None)
 
     else:
         logger.debug(f"[collision_tp] {client.title}: no collision solution ({reason}); falling back to navmap TP")
