@@ -1267,6 +1267,15 @@ async def try_task_coro(coro: Coroutine, clients: List[Client], deactive_mousele
             else:
                 logger.error(f'Task {task_coro} exceeded max retries ({max_retries}), giving up.')
 
+        except Exception:
+            # Anything else used to end the task silently (e.g. a hook PatternFailed
+            # killed auto-combat with nothing in the logs).
+            if attempt < max_retries:
+                logger.exception(f'Task {task_coro} crashed, restarting ({attempt + 1}/{max_retries})')
+                await asyncio.sleep(2)
+            else:
+                logger.exception(f'Task {task_coro} crashed {max_retries + 1} times, giving up.')
+
 
 def index_with_str(input_str, desired_str: str) -> int:
     for i, s in enumerate(input_str):

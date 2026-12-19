@@ -564,3 +564,127 @@ def status() -> dict:
 # Swap the status callback the server calls (it was a closure in Deimos.py
 # reading the wrong globals). Runs on every reload_tools.
 S._state["get_status"] = status
+
+
+# ---------------------------------------------------------------- task dump
+def dump_task_stacks(filter_text: str = "combat") -> str:
+    """Stacks of Deimos's asyncio tasks whose stack mentions filter_text."""
+    import asyncio, io
+    loop = S._state.get("loop")
+    out = io.StringIO()
+    for t in asyncio.all_tasks(loop):
+        buf = io.StringIO()
+        try:
+            t.print_stack(limit=40, file=buf)
+        except Exception as e:
+            buf.write(f"<{e}>")
+        s = buf.getvalue()
+        if filter_text.lower() in s.lower():
+            out.write(f"=== {t.get_name()}\n{s}\n")
+    return out.getvalue() or "(no matching tasks)"
+
+
+import os as _os
+if _os.environ.get("DEIMOS_MCP_DUMP_ON_RELOAD", "0") == "1":
+    try:
+        from loguru import logger as _lg
+        _lg.info("[mcp task dump]\n" + dump_task_stacks(_os.environ.get("DEIMOS_MCP_DUMP_FILTER", "Deimos.py")))
+    except Exception as _e:
+        pass
+
+
+def dead_task_report() -> str:
+    """Exception of Deimos's finished toggle tasks (combat_task etc.)."""
+    import sys, traceback
+    g = vars(sys.modules["__main__"])
+    out = []
+    for name in ("combat_task", "questing_task", "dialogue_task", "sigil_task", "speed_task"):
+        t = g.get(name)
+        if t is None:
+            out.append(f"{name}: None")
+            continue
+        if not t.done():
+            out.append(f"{name}: running")
+            continue
+        if t.cancelled():
+            out.append(f"{name}: cancelled")
+            continue
+        e = t.exception()
+        out.append(f"{name}: done, exception={e!r}\n" + "".join(traceback.format_exception(e)) if e else f"{name}: done cleanly")
+    return "\n".join(out)
+
+
+try:
+    from loguru import logger as _lg2
+    _lg2.info("[mcp dead tasks]\n" + dead_task_report())
+except Exception as _e2:
+    from loguru import logger as _lg2
+    _lg2.info(f"[mcp dead tasks] failed: {_e2!r}")
+
+
+# ------------------------------------------------- one-shot cursor repair
+async def _repair_cursor(c) -> str:
+    """Undo a half-installed mouseless hook: put user32!GetCursorPos's original
+    first bytes back (copied from our own process; system DLLs share addresses
+    within a boot). Only touches it if it currently starts with a JMP."""
+    import ctypes
+    hh = c.hook_handler
+    addr = await hh.get_address_from_symbol("user32.dll", "GetCursorPos")
+    cur = await hh.read_bytes(addr, 8)
+    k32 = ctypes.windll.kernel32
+    k32.GetModuleHandleW.restype = ctypes.c_void_p
+    k32.GetProcAddress.restype = ctypes.c_void_p
+    k32.GetProcAddress.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    local_addr = k32.GetProcAddress(k32.GetModuleHandleW("user32.dll"), b"GetCursorPos")
+    local = ctypes.string_at(local_addr, 8)
+    msg = f"{c.title}: GetCursorPos@{addr:#x} cur={cur.hex()} orig={local.hex()} same_addr={addr == local_addr}"
+    from wizwalker.memory.hooks import MouselessCursorMoveHook
+    active = MouselessCursorMoveHook in getattr(hh, "_active_hooks", {})
+    msg += f" registered_hook={active}"
+    if cur[0] == 0xE9 and not active and addr == local_addr and local[0] != 0xE9:
+        await hh.write_bytes(addr, local[:5])
+        msg += " -> RESTORED"
+    return msg
+
+
+async def _scan_bool_two(c) -> str:
+    hh = c.hook_handler
+    out = []
+    for pat in (rb"\x00\xFF\x50\x18\x66\xC7",
+                rb"\xC6\x86...\x00\x00\x33\xFF\x89",
+                rb"\xC6\x86...\x00\x00\x33",
+                rb"\xC6[\x80-\x87]...\x00\x00\x33[\xC0-\xFF]\x89",
+                rb"\xC6[\x80-\x87]...\x00\x00\x45\x33",
+                rb"\xC6[\x80-\x87]...\x00\x00\x33\xFF"):
+        try:
+            r = await hh.pattern_scan(pat, module="WizardGraphicalClient.exe", return_multiple=True)
+            hits = r if isinstance(r, list) else [r]
+            det = []
+            for a in hits[:6]:
+                det.append(f"{a:#x}:{(await hh.read_bytes(a - 8, 28)).hex()}")
+            out.append(f"{pat!r}: {len(hits)} hit(s) {det}")
+        except Exception as e:
+            out.append(f"{pat!r}: {type(e).__name__}")
+    return "\n".join(out)
+
+
+async def _cursor_fix_all():
+    from loguru import logger as _l
+    for c in S._clients():
+        try:
+            _l.info("[cursor repair] " + await _repair_cursor(c))
+        except Exception as e:
+            _l.info(f"[cursor repair] {c.title}: failed {e!r}")
+    try:
+        cs = S._clients()
+        if cs:
+            _l.info("[bool_two scan]\n" + await _scan_bool_two(cs[0]))
+    except Exception as e:
+        _l.info(f"[bool_two scan] failed {e!r}")
+
+
+if _os.environ.get("DEIMOS_MCP_CURSOR_FIX", "0") == "1":
+    import asyncio as _aio
+    _loop = S._state.get("loop")
+    if _loop is not None:
+        _aio.run_coroutine_threadsafe(_cursor_fix_all(), _loop)

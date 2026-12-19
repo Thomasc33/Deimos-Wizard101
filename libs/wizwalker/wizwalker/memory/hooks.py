@@ -2,6 +2,8 @@ import asyncio
 import ctypes
 import ctypes.wintypes
 import struct
+
+from wizwalker.errors import PatternFailed
 from typing import Any, Tuple
 from contextlib import suppress
 import warnings
@@ -649,7 +651,18 @@ class MouselessCursorMoveHook(User32GetClassInfoBaseHook):
         await self.write_bytes(self.hook_address, self.hook_bytecode)
         await self.write_bytes(self.jump_address, self.jump_bytecode)
 
-        await self.posthook()
+        try:
+            await self.posthook()
+        except Exception:
+            # Don't leave GetCursorPos redirected with nothing tracking it: the
+            # hook isn't registered when this raises, so nothing would undo it
+            # and the player's real cursor stays frozen.
+            self._hooked_instances -= 1
+            await self.write_bytes(self.jump_address, self.jump_original_bytecode)
+            for bool_addr in self.toggle_bool_addrs:
+                await self.write_bytes(bool_addr, b"\x00")
+            self.toggle_bool_addrs = ()
+            raise
 
     async def posthook(self):
         bool_one_address = None
@@ -664,25 +677,32 @@ class MouselessCursorMoveHook(User32GetClassInfoBaseHook):
 
         bool_two_address = None
         if not self._is_cached("bool_two_address"):
-            if a := await self.pattern_scan(
-                rb"\xC6\x86...\x00\x00\x33\xFF\x89",
-                module="WizardGraphicalClient.exe",
-            ):
-                self._cache("bool_two_address", a)
-                bool_two_address = a
+            try:
+                a = await self.pattern_scan(
+                    rb"\xC6\x86...\x00\x00\x33\xFF\x89",
+                    module="WizardGraphicalClient.exe",
+                )
+            except PatternFailed:
+                # Gone in the late-2026 client; no unique replacement known yet.
+                logger.warning("mouseless: second toggle-bool pattern not found; continuing without it")
+                a = None
+            self._cache("bool_two_address", a)
+            bool_two_address = a
         else:
             bool_two_address = self._get_cached("bool_two_address")
 
-        if bool_one_address is None or bool_two_address is None:
+        if bool_one_address is None:
             raise RuntimeError("toogle bool address pattern failed")
 
-        # bool is 6 away from pattern target
-        bool_two_address += 6
+        addrs = [bool_one_address]
+        if bool_two_address is not None:
+            # bool is 6 away from pattern target
+            addrs.append(bool_two_address + 6)
 
-        self.toggle_bool_addrs = (bool_one_address, bool_two_address)
+        self.toggle_bool_addrs = tuple(addrs)
 
-        await self.write_bytes(bool_one_address, b"\x01")
-        await self.write_bytes(bool_two_address, b"\x01")
+        for bool_addr in self.toggle_bool_addrs:
+            await self.write_bytes(bool_addr, b"\x01")
 
         set_cursor_pos = None
         if not self._is_cached("SetCursorPos"):

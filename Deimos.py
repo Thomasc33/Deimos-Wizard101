@@ -1215,7 +1215,15 @@ async def main():
                         battle = SprintyCombat(
                             client, StrCombatConfigProvider(client.combat_config), True
                         )
-                        await battle.wait_for_combat()
+                        try:
+                            await battle.wait_for_combat()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            # Keep one client's failure from stopping combat for
+                            # every client (they share one gather).
+                            logger.exception(f"Client {client.title}: combat crashed; will retry")
+                            await asyncio.sleep(2)
 
         await asyncio.gather(*[async_combat(p) for p in walker.clients])
 
